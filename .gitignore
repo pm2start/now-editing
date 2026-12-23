@@ -1,0 +1,8 @@
+# Unity package: .meta files are kept in the repository.
+.vs/
+.idea/
+*.csproj
+*.sln
+*.user
+Thumbs.db
+.DS_Store
