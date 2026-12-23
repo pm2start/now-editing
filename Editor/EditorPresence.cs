@@ -1,6 +1,10 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -10,6 +14,8 @@ namespace NowEditing
     /// Shows the Unity editor's state as a Discord activity while the editor is open
     /// ("Editing · GameScene", the project name, elapsed time).
     ///
+    /// - The state is one of: editing a scene, editing a prefab, idle (no keyboard or mouse input for a while),
+    ///   play mode, paused, compiling scripts, building a player for a platform.
     /// - Starts by itself when the editor opens a project (<see cref="InitializeOnLoadAttribute"/>). On a script
     ///   reload it disconnects and connects again. The start of the elapsed time is kept in SessionState, so the
     ///   timer does not restart.
@@ -81,6 +87,11 @@ namespace NowEditing
         private const int KeepAliveSeconds = 30;
         private const int MaxLine = 128; // longest line Discord accepts
 
+        // "Editing" turns into "Idle" after this long without keyboard or mouse input.
+        private static int idleAfterSeconds = 300;
+
+        private enum Activity { Editing, EditingPrefab, Idle, PlayMode, Paused, Compiling, Building }
+
         private static readonly int ProcessId = System.Diagnostics.Process.GetCurrentProcess().Id;
         private static readonly string ProjectRoot = Path.GetDirectoryName(Application.dataPath);
         private static readonly string ProjectName = Path.GetFileName(ProjectRoot);
@@ -95,6 +106,7 @@ namespace NowEditing
         private static string idSource;   // where the ID was read from
         private static bool idMissing;    // idle because no ID was found; cleared by "Reconnect" or "Enabled"
         private static double nextCheck;
+        private static string buildTarget; // platform of the player build in progress; null when not building
         private static string sentDetails, sentState;
         private static volatile string lastNote;
 
@@ -143,6 +155,11 @@ namespace NowEditing
 
         private static void Refresh ()
         {
+            Refresh(false);
+        }
+
+        private static void Refresh (bool buildStarting)
+        {
             if (!enabled || YieldsToGame())
             {
                 Stop();
@@ -150,13 +167,30 @@ namespace NowEditing
             }
             if (ipc == null && !Connect()) return;
 
-            var status = StatusText();
-            var scene = SceneManager.GetActiveScene().name;
-            if (string.IsNullOrEmpty(scene)) scene = Phrase("Untitled", "새 장면");
+            var building = buildStarting || BuildPipeline.isBuildingPlayer;
+            if (!building) buildTarget = null;
+
+            var prefab = PrefabName();
+            var activity = CurrentActivity(building, prefab != null);
+            var status = StatusText(activity);
+            var subject = prefab != null && activity != Activity.PlayMode && activity != Activity.Paused
+                ? prefab
+                : SceneManager.GetActiveScene().name;
+            if (string.IsNullOrEmpty(subject)) subject = Phrase("Untitled", "새 장면");
             var unity = "Unity " + Application.unityVersion;
-            sentDetails = Clip(hideNames ? status : status + " · " + scene);
+            sentDetails = Clip(hideNames ? status : status + " · " + subject);
             sentState = Clip(hideNames ? unity : ProjectName + " · " + unity);
             ipc.Set(sentDetails, sentState, StartTime());
+        }
+
+        /// <summary>
+        /// Called when a player build starts. The editor does not update while it builds, so the state is
+        /// handed over here; the worker thread sends it. The first update after the build sets it back.
+        /// </summary>
+        internal static void BuildStarted (BuildTarget target)
+        {
+            buildTarget = TargetName(target);
+            Refresh(true);
         }
 
         private static bool YieldsToGame ()
@@ -185,14 +219,90 @@ namespace NowEditing
             ipc = null;
         }
 
-        private static string StatusText ()
+        private static Activity CurrentActivity (bool building, bool prefabOpen)
         {
-            if (BuildPipeline.isBuildingPlayer) return Phrase("Building", "빌드 중");
-            if (EditorApplication.isCompiling) return Phrase("Compiling Scripts", "스크립트 컴파일 중");
-            if (EditorApplication.isPlaying)
-                return EditorApplication.isPaused ? Phrase("Play Mode (Paused)", "플레이 모드 (일시 정지)") : Phrase("Play Mode", "플레이 모드");
-            return Phrase("Editing", "편집 중");
+            if (building) return Activity.Building;
+            if (EditorApplication.isCompiling) return Activity.Compiling;
+            if (EditorApplication.isPlaying) return EditorApplication.isPaused ? Activity.Paused : Activity.PlayMode;
+            if (SecondsSinceInput() >= idleAfterSeconds) return Activity.Idle;
+            return prefabOpen ? Activity.EditingPrefab : Activity.Editing;
         }
+
+        private static string StatusText (Activity activity)
+        {
+            switch (activity)
+            {
+                case Activity.Building:
+                    return buildTarget == null
+                        ? Phrase("Building", "빌드 중")
+                        : Phrase("Building for " + buildTarget, buildTarget + " 빌드 중");
+                case Activity.Compiling: return Phrase("Compiling Scripts", "스크립트 컴파일 중");
+                case Activity.PlayMode: return Phrase("Play Mode", "플레이 모드");
+                case Activity.Paused: return Phrase("Play Mode (Paused)", "플레이 모드 (일시 정지)");
+                case Activity.Idle: return Phrase("Idle", "자리 비움");
+                case Activity.EditingPrefab: return Phrase("Editing Prefab", "프리팹 편집 중");
+                default: return Phrase("Editing", "편집 중");
+            }
+        }
+
+        /// <summary>Name of the prefab open in prefab mode, or null when a scene is being edited.</summary>
+        private static string PrefabName ()
+        {
+            var stage = PrefabStageUtility.GetCurrentPrefabStage();
+            if (stage == null) return null;
+            var name = Path.GetFileNameWithoutExtension(stage.assetPath);
+            return string.IsNullOrEmpty(name) ? null : name;
+        }
+
+        private static string TargetName (BuildTarget target)
+        {
+            switch (target)
+            {
+                case BuildTarget.StandaloneWindows:
+                case BuildTarget.StandaloneWindows64: return "Windows";
+                case BuildTarget.StandaloneOSX: return "macOS";
+                case BuildTarget.StandaloneLinux64: return "Linux";
+                default: return target.ToString(); // Android, iOS, WebGL, ...
+            }
+        }
+
+        /// <summary>
+        /// Seconds since the last keyboard or mouse input anywhere on the machine, so that working in another
+        /// program (a code editor, an art tool) does not count as idle. 0 where it cannot be measured.
+        /// </summary>
+        private static int SecondsSinceInput ()
+        {
+#if UNITY_EDITOR_WIN
+            try
+            {
+                var info = new LastInputInfo();
+                info.size = (uint)Marshal.SizeOf(typeof(LastInputInfo));
+                if (!GetLastInputInfo(ref info)) return 0;
+                return (int)(unchecked(GetTickCount() - info.time) / 1000);
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+#else
+            return 0;
+#endif
+        }
+
+#if UNITY_EDITOR_WIN
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LastInputInfo
+        {
+            public uint size;
+            public uint time; // tick count of the last input
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetLastInputInfo (ref LastInputInfo info);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetTickCount ();
+#endif
 
         /// <summary>Picks the text for the status language. Only text sent to Discord is translated.</summary>
         private static string Phrase (string english, string korean)
@@ -390,6 +500,17 @@ namespace NowEditing
             if (ipc == null) return idMissing ? "Idle: no Application ID found." : "Not started yet.";
             return (ipc.Connected ? "Connected" : "Not connected to the Discord client (retried every 20 seconds while it is not running)") +
                    ". ID: " + idSource + ". Sending: " + Current + ". Last note: " + (lastNote ?? "(none)");
+        }
+    }
+
+    /// <summary>Tells <see cref="EditorPresence"/> that a player build is starting, and for which platform.</summary>
+    internal sealed class BuildWatcher : IPreprocessBuildWithReport
+    {
+        public int callbackOrder { get { return int.MinValue; } }
+
+        public void OnPreprocessBuild (BuildReport report)
+        {
+            EditorPresence.BuildStarted(report.summary.platform);
         }
     }
 }

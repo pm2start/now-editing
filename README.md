@@ -11,7 +11,7 @@ MyProject · Unity 6000.0.59f2
 14:12
 ```
 
-- States: Editing, Play Mode, Play Mode (Paused), Compiling Scripts, Building
+- States: Editing, Editing Prefab, Idle, Play Mode, Play Mode (Paused), Compiling Scripts, Building for (platform)
 - Shows project folder name, active scene name, and elapsed editor session time
 - Zero dependencies (no SDK or native DLLs; writes directly to `discord-ipc-0`..`9`)
 - Editor-only assembly, excluded from builds
