@@ -24,6 +24,7 @@ namespace NowEditing
         private const int OpClose = 2;
         private const int OpPing = 3;
         private const int RetrySeconds = 20;
+        private const int ResponseTimeoutSeconds = 30; // how long to wait for Discord to answer before reconnecting
         private const int MinSendIntervalMs = 1500; // Discord ignores activity updates that come too often
 
         private readonly string clientId;
@@ -114,15 +115,17 @@ namespace NowEditing
                         ClosePipe();
                         if (DateTime.UtcNow >= nextTry)
                         {
+                            var ok = Connect();
+                            // Counted from the end of the attempt: one that timed out is not retried at once.
                             nextTry = DateTime.UtcNow.AddSeconds(RetrySeconds);
-                            if (Connect())
+                            if (ok)
                             {
                                 warned = false;
                                 connected = true;
                                 lastIo = DateTime.UtcNow;
                                 lock (gate) dirty = HasActivity();
                             }
-                            else if (!warned)
+                            else if (!warned && running)
                             {
                                 warned = true;
                                 log("[Discord] Could not connect to the Discord client (is it running?). Retrying every " + RetrySeconds + " seconds.");
@@ -189,34 +192,42 @@ namespace NowEditing
                 NamedPipeClientStream candidate = null;
                 try
                 {
-                    candidate = new NamedPipeClientStream(".", "discord-ipc-" + i, PipeDirection.InOut, PipeOptions.None);
+                    // Asynchronous, so that a read can be given a time limit and closing the pipe releases a
+                    // read that is still waiting.
+                    candidate = new NamedPipeClientStream(".", "discord-ipc-" + i, PipeDirection.InOut, PipeOptions.Asynchronous);
                     candidate.Connect(120);
-                    pipe = candidate;
-                    Write(OpHandshake, "{\"v\":1,\"client_id\":\"" + Escape(clientId) + "\"}");
-                    string answer;
-                    var op = ReadFrame(out answer);
-                    if (op == OpClose) throw new IOException("Discord refused the connection (check the Application ID)");
-                    log("[Discord] Connected (discord-ipc-" + i + ")");
-                    return true;
-                }
-                catch (TimeoutException)
-                {
-                    candidate?.Dispose();
-                    pipe = null;
-                }
-                catch (IOException e)
-                {
-                    candidate?.Dispose();
-                    pipe = null;
-                    if (e.Message.Contains("Application ID")) { log("[Discord] " + e.Message); return false; }
                 }
                 catch (Exception)
                 {
-                    // This pipe number cannot be used (permissions, for example). Try the next one.
+                    // Nothing is listening on this pipe number, or it cannot be opened. Try the next one.
                     candidate?.Dispose();
-                    pipe = null;
+                    continue;
+                }
+
+                pipe = candidate;
+                if (!running) break; // disposed while connecting; the caller closes the pipe
+                try
+                {
+                    Write(OpHandshake, "{\"v\":1,\"client_id\":\"" + Escape(clientId) + "\"}");
+                    string answer;
+                    if (ReadFrame(out answer) == OpClose)
+                    {
+                        // The same Application ID would be refused on the other pipe numbers too.
+                        ClosePipe();
+                        log("[Discord] Discord refused the connection (check the Application ID)");
+                        return false;
+                    }
+                    log("[Discord] Connected (discord-ipc-" + i + ")");
+                    return true;
+                }
+                catch (Exception e)
+                {
+                    // Something is listening but did not complete the handshake. Try the next number.
+                    ClosePipe();
+                    if (running) log("[Discord] discord-ipc-" + i + ": " + e.Message);
                 }
             }
+            ClosePipe();
             return false;
         }
 
@@ -252,7 +263,6 @@ namespace NowEditing
             BitConverter.GetBytes(body.Length).CopyTo(frame, 4);
             body.CopyTo(frame, 8);
             pipe.Write(frame, 0, frame.Length);
-            pipe.Flush();
         }
 
         /// <summary>Reads one frame and returns its opcode. The payload goes into <paramref name="body"/>.</summary>
@@ -272,7 +282,11 @@ namespace NowEditing
             var read = 0;
             while (read < count)
             {
-                var n = pipe.Read(buffer, read, count - read);
+                var pending = pipe.ReadAsync(buffer, read, count - read);
+                // On a timeout the caller closes the pipe, which completes the abandoned read.
+                if (!((IAsyncResult)pending).AsyncWaitHandle.WaitOne(ResponseTimeoutSeconds * 1000))
+                    throw new TimeoutException("Discord did not respond within " + ResponseTimeoutSeconds + " seconds");
+                var n = pending.GetAwaiter().GetResult();
                 if (n <= 0) throw new EndOfStreamException("Discord closed the connection");
                 read += n;
             }

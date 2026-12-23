@@ -13,3 +13,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Status text in English or Korean.
 - A per-project Application ID file (`ProjectSettings/NowEditingAppId.txt`) to appear under a different name.
 - A `SessionState` key (`NowEditing.Yield`) that lets a game publish its own activity in play mode.
+- Reconnects by itself when Discord restarts or stops answering.
