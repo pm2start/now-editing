@@ -4,7 +4,15 @@
   "displayName": "Now Editing",
   "description": "Shows the Unity editor's state (editing, play mode, compiling, building), the project and scene names, and elapsed time as your Discord activity while the editor is open. Off by default: turn it on with Tools > Now Editing > Enabled. Writes directly to the Discord client's pipe, with no SDK or DLL. Editor only, Windows only.",
   "unity": "6000.0",
+  "unityRelease": "0f1",
   "license": "MIT",
+  "documentationUrl": "https://github.com/pm2start/now-editing#readme",
+  "changelogUrl": "https://github.com/pm2start/now-editing/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/pm2start/now-editing/blob/main/LICENSE.md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pm2start/now-editing.git"
+  },
   "author": {
     "name": "ro_ot"
   }
