@@ -37,11 +37,13 @@ Because Rich Presence shows your project and scene names on your actual Discord 
 | Item | Stored in (`EditorPrefs`) | Scope / Notes |
 |---|---|---|
 | `Enabled` | `NowEditing.Enabled` | All your projects. **Off by default** |
+| `Off for This Project` | `NowEditing.Off.<path hash>` | This project only. Shows nothing while it is open |
 | `Hide Project and Scene Names (This Project)` | `NowEditing.HideNames.<path hash>` | This project only. Sends status & Unity version only |
 | `Status Language > English / 한국어` | `NowEditing.Language` | All your projects. Default: English |
 | `Log to Console` | `NowEditing.Log` | All your projects. Off by default |
 | `Reconnect` | - | Reconnects and reloads the Application ID |
 | `Show Status` | - | Logs connection state, ID source, and current payload |
+| `Settings...` | - | Opens `Preferences > Now Editing` (idle time, connection state, preview) |
 
 For unannounced projects, turn on `Hide Project and Scene Names (This Project)` so only `Editing` and `Unity 6000.0.59f2` are sent.
 
@@ -81,6 +83,7 @@ Your game code doesn't need to reference this package. While the flag is set in 
 ## Files
 
 - `Editor/EditorPresence.cs`: polls editor state every second, handles settings and menus
+- `Editor/SettingsPage.cs`: the `Preferences > Now Editing` settings page
 - `Editor/DiscordIpc.cs`: background-thread Discord IPC client (no `UnityEngine` dependency)
 - `Editor/NowEditing.Editor.asmdef`: Editor-only assembly definition
 

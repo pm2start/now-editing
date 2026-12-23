@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Prefab mode is shown as its own state, with the prefab's name ("Editing Prefab · Enemy").
 - "Idle" after five minutes without keyboard or mouse input while editing.
 - The platform of a player build ("Building for Windows").
+- A settings page under `Preferences > Now Editing`, with the connection state and a preview of the two lines shown in Discord. `Tools > Now Editing > Settings...` opens it.
+- "Off for This Project", to show nothing while a particular project is open.
+- "Show Idle" and the idle time (1 to 120 minutes) can be set on the settings page.
 
 ### Fixed
 

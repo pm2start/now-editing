@@ -39,11 +39,13 @@ Unity Package Manager에서 `+` 버튼을 누르고 아래 방법 중 하나로 
 | 메뉴 | 저장 키 (`EditorPrefs`) | 설명 |
 |---|---|---|
 | `Enabled` | `NowEditing.Enabled` | 전체 프로젝트 적용, **기본값 꺼짐** |
+| `Off for This Project` | `NowEditing.Off.<경로 해시>` | 현재 프로젝트만 적용, 이 프로젝트에서는 표시 안 함 |
 | `Hide Project and Scene Names (This Project)` | `NowEditing.HideNames.<경로 해시>` | 현재 프로젝트만 적용, 프로젝트·씬 이름 숨김 |
 | `Status Language > English / 한국어` | `NowEditing.Language` | 전체 프로젝트 적용, 기본값 영어 |
 | `Log to Console` | `NowEditing.Log` | 전체 프로젝트 적용, 기본값 꺼짐 (미사용 시 콘솔 출력 없음) |
 | `Reconnect` | - | ID 파일 수정 후 재연결 |
 | `Show Status` | - | 연결 상태, ID 출처, 전송 중인 문구를 콘솔에 한 줄 출력 |
+| `Settings...` | - | `Preferences > Now Editing` 설정 창 열기 (자리 비움 시간, 연결 상태, 미리보기) |
 
 미공개 프로젝트 작업 중이라면 `Hide Project and Scene Names (This Project)`를 켜면 됩니다. 이 경우 `편집 중`과 `Unity 6000.0.59f2`만 전송됩니다.
 
@@ -83,6 +85,7 @@ UnityEditor.SessionState.SetBool("NowEditing.Yield", true);
 ## 파일 구성
 
 - `Editor/EditorPresence.cs`: 1초마다 에디터 상태 확인 및 전송, 설정·메뉴 처리
+- `Editor/SettingsPage.cs`: `Preferences > Now Editing` 설정 창
 - `Editor/DiscordIpc.cs`: 백그라운드 스레드 기반 디스코드 파이프 통신 (Unity 의존성 없음)
 - `Editor/NowEditing.Editor.asmdef`: Editor 전용 어셈블리 정의
 

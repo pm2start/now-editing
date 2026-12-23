@@ -22,8 +22,9 @@ namespace NowEditing
     /// - <see cref="DiscordIpc"/> sends on a worker thread. The editor does not stall when Discord is not running;
     ///   the connection is retried every 20 seconds. Nothing is logged to the console by default.
     /// - Settings live in EditorPrefs: per user of the machine, never in the project repository. It is off until
-    ///   the user turns it on. "Enabled", the status language and logging apply to all of that user's projects;
-    ///   hiding names is per project. Menu: Tools/Now Editing
+    ///   the user turns it on. "Enabled", the status language, idle and logging apply to all of that user's
+    ///   projects; turning it off and hiding names can also be done per project. Menu: Tools/Now Editing.
+    ///   The same settings are in Preferences > Now Editing (<see cref="SettingsPage"/>).
     /// - The name shown in Discord is the name of the application the Application ID belongs to.
     ///   See <see cref="LoadClientId"/> for where the ID is read from.
     /// - A game that publishes its own activity in play mode can ask this to step aside with
@@ -67,15 +68,20 @@ namespace NowEditing
 
         private const string MenuRoot = "Tools/Now Editing/";
         private const string MenuEnabled = MenuRoot + "Enabled";
+        private const string MenuOffHere = MenuRoot + "Off for This Project";
         private const string MenuHideNames = MenuRoot + "Hide Project and Scene Names (This Project)";
         private const string MenuLanguageEnglish = MenuRoot + "Status Language/English";
         private const string MenuLanguageKorean = MenuRoot + "Status Language/한국어";
         private const string MenuLog = MenuRoot + "Log to Console";
         private const string MenuReconnect = MenuRoot + "Reconnect";
         private const string MenuStatus = MenuRoot + "Show Status";
+        private const string MenuSettings = MenuRoot + "Settings...";
 
         private const string PrefEnabled = "NowEditing.Enabled";
+        private const string PrefOffHere = "NowEditing.Off.";             // followed by a per-project hash
         private const string PrefHideNames = "NowEditing.HideNames."; // followed by a per-project hash
+        private const string PrefIdle = "NowEditing.Idle";
+        private const string PrefIdleMinutes = "NowEditing.IdleMinutes";
         private const string PrefLanguage = "NowEditing.Language";
         private const string PrefLog = "NowEditing.Log";
         private const string SessionStart = "NowEditing.Start";
@@ -88,17 +94,23 @@ namespace NowEditing
         private const int MaxLine = 128; // longest line Discord accepts
 
         // "Editing" turns into "Idle" after this long without keyboard or mouse input.
-        private static int idleAfterSeconds = 300;
+        private const int DefaultIdleMinutes = 5;
+        internal const int MinIdleMinutes = 1;
+        internal const int MaxIdleMinutes = 120;
 
         private enum Activity { Editing, EditingPrefab, Idle, PlayMode, Paused, Compiling, Building }
 
         private static readonly int ProcessId = System.Diagnostics.Process.GetCurrentProcess().Id;
         private static readonly string ProjectRoot = Path.GetDirectoryName(Application.dataPath);
         private static readonly string ProjectName = Path.GetFileName(ProjectRoot);
+        private static readonly string OffHereKey = PrefOffHere + StableHash(Application.dataPath);
         private static readonly string HideNamesKey = PrefHideNames + StableHash(Application.dataPath);
 
         private static bool enabled;
+        private static bool offHere;      // off for this project only
         private static bool hideNames;
+        private static bool idleEnabled;
+        private static int idleMinutes;
         private static bool logToConsole;
         private static string language;   // language of the text sent to Discord
 
@@ -106,6 +118,7 @@ namespace NowEditing
         private static string idSource;   // where the ID was read from
         private static bool idMissing;    // idle because no ID was found; cleared by "Reconnect" or "Enabled"
         private static double nextCheck;
+        private static double connectStarted; // when the current connection attempt began
         private static string buildTarget; // platform of the player build in progress; null when not building
         private static string sentDetails, sentState;
         private static volatile string lastNote;
@@ -116,7 +129,10 @@ namespace NowEditing
             if (Application.isBatchMode || AssetDatabase.IsAssetImportWorkerProcess()) return;
 
             enabled = EditorPrefs.GetBool(PrefEnabled, DefaultEnabled);
+            offHere = EditorPrefs.GetBool(OffHereKey, false);
             hideNames = EditorPrefs.GetBool(HideNamesKey, false);
+            idleEnabled = EditorPrefs.GetBool(PrefIdle, true);
+            idleMinutes = Mathf.Clamp(EditorPrefs.GetInt(PrefIdleMinutes, DefaultIdleMinutes), MinIdleMinutes, MaxIdleMinutes);
             logToConsole = EditorPrefs.GetBool(PrefLog, false);
             language = EditorPrefs.GetString(PrefLanguage, LanguageEnglish);
 
@@ -133,6 +149,96 @@ namespace NowEditing
 
         /// <summary>The two lines last handed over for sending (for diagnostics). Null while not sending.</summary>
         public static string Current { get { return ipc == null ? null : sentDetails + " / " + sentState; } }
+
+        // ------------------------------------------------------------------
+        // Settings (shared by the menu and the Preferences page)
+        // ------------------------------------------------------------------
+
+        internal static bool Enabled
+        {
+            get { return enabled; }
+            set
+            {
+                if (enabled == value) return;
+                enabled = value;
+                EditorPrefs.SetBool(PrefEnabled, value);
+                idMissing = false;
+                Refresh();
+            }
+        }
+
+        internal static bool OffForThisProject
+        {
+            get { return offHere; }
+            set
+            {
+                if (offHere == value) return;
+                offHere = value;
+                EditorPrefs.SetBool(OffHereKey, value);
+                idMissing = false;
+                Refresh();
+            }
+        }
+
+        internal static bool HideNames
+        {
+            get { return hideNames; }
+            set
+            {
+                if (hideNames == value) return;
+                hideNames = value;
+                EditorPrefs.SetBool(HideNamesKey, value);
+                Refresh();
+            }
+        }
+
+        internal static bool Korean
+        {
+            get { return language == LanguageKorean; }
+            set
+            {
+                if (Korean == value) return;
+                language = value ? LanguageKorean : LanguageEnglish;
+                EditorPrefs.SetString(PrefLanguage, language);
+                Refresh();
+            }
+        }
+
+        internal static bool IdleEnabled
+        {
+            get { return idleEnabled; }
+            set
+            {
+                if (idleEnabled == value) return;
+                idleEnabled = value;
+                EditorPrefs.SetBool(PrefIdle, value);
+                Refresh();
+            }
+        }
+
+        internal static int IdleMinutes
+        {
+            get { return idleMinutes; }
+            set
+            {
+                value = Mathf.Clamp(value, MinIdleMinutes, MaxIdleMinutes);
+                if (idleMinutes == value) return;
+                idleMinutes = value;
+                EditorPrefs.SetInt(PrefIdleMinutes, value);
+                Refresh();
+            }
+        }
+
+        internal static bool LogToConsole
+        {
+            get { return logToConsole; }
+            set
+            {
+                if (logToConsole == value) return;
+                logToConsole = value;
+                EditorPrefs.SetBool(PrefLog, value);
+            }
+        }
 
         // ------------------------------------------------------------------
         // Running
@@ -160,7 +266,7 @@ namespace NowEditing
 
         private static void Refresh (bool buildStarting)
         {
-            if (!enabled || YieldsToGame())
+            if (!enabled || offHere || YieldsToGame())
             {
                 Stop();
                 return;
@@ -170,6 +276,13 @@ namespace NowEditing
             var building = buildStarting || BuildPipeline.isBuildingPlayer;
             if (!building) buildTarget = null;
 
+            Compose(building, out sentDetails, out sentState);
+            ipc.Set(sentDetails, sentState, StartTime());
+        }
+
+        /// <summary>The two lines for the editor's state right now.</summary>
+        private static void Compose (bool building, out string details, out string state)
+        {
             var prefab = PrefabName();
             var activity = CurrentActivity(building, prefab != null);
             var status = StatusText(activity);
@@ -178,9 +291,41 @@ namespace NowEditing
                 : SceneManager.GetActiveScene().name;
             if (string.IsNullOrEmpty(subject)) subject = Phrase("Untitled", "새 장면");
             var unity = "Unity " + Application.unityVersion;
-            sentDetails = Clip(hideNames ? status : status + " · " + subject);
-            sentState = Clip(hideNames ? unity : ProjectName + " · " + unity);
-            ipc.Set(sentDetails, sentState, StartTime());
+            details = Clip(hideNames ? status : status + " · " + subject);
+            state = Clip(hideNames ? unity : ProjectName + " · " + unity);
+        }
+
+        /// <summary>The two lines that are, or would be, shown: for the Preferences page.</summary>
+        internal static void Preview (out string details, out string state)
+        {
+            Compose(BuildPipeline.isBuildingPlayer, out details, out state);
+        }
+
+        /// <summary>Whether anything is being sent, and if not, why (for the Preferences page).</summary>
+        internal static string ConnectionText ()
+        {
+            if (!enabled) return "Off";
+            if (offHere) return "Off for this project";
+            if (YieldsToGame()) return "Waiting while the game publishes its own activity";
+            if (ipc == null) return idMissing ? "No Application ID found" : "Starting";
+            if (ipc.Connected) return "Connected to Discord";
+            if (EditorApplication.timeSinceStartup - connectStarted < 3) return "Connecting";
+            return "Discord is not running (retrying every 20 seconds)";
+        }
+
+        /// <summary>Where the Application ID in use comes from (for the Preferences page).</summary>
+        internal static string IdSourceText ()
+        {
+            if (ipc != null && idSource != null) return idSource;
+            string source;
+            return LoadClientId(out source) == null ? "none" : source;
+        }
+
+        internal static void ReconnectNow ()
+        {
+            Stop();
+            idMissing = false;
+            Refresh();
         }
 
         /// <summary>
@@ -209,6 +354,7 @@ namespace NowEditing
                 return false;
             }
             ipc = new DiscordIpc(id, ProcessId, Note, KeepAliveSeconds);
+            connectStarted = EditorApplication.timeSinceStartup;
             return true;
         }
 
@@ -224,7 +370,7 @@ namespace NowEditing
             if (building) return Activity.Building;
             if (EditorApplication.isCompiling) return Activity.Compiling;
             if (EditorApplication.isPlaying) return EditorApplication.isPaused ? Activity.Paused : Activity.PlayMode;
-            if (SecondsSinceInput() >= idleAfterSeconds) return Activity.Idle;
+            if (idleEnabled && SecondsSinceInput() >= idleMinutes * 60) return Activity.Idle;
             return prefabOpen ? Activity.EditingPrefab : Activity.Editing;
         }
 
@@ -399,10 +545,7 @@ namespace NowEditing
         [MenuItem(MenuEnabled, false, 0)]
         private static void ToggleEnabled ()
         {
-            enabled = !enabled;
-            EditorPrefs.SetBool(PrefEnabled, enabled);
-            idMissing = false;
-            Refresh();
+            Enabled = !enabled;
             Debug.Log("[Now Editing] " + (enabled ? "Enabled. The editor's state is now shown on your Discord account." : "Disabled."));
         }
 
@@ -413,12 +556,24 @@ namespace NowEditing
             return true;
         }
 
-        [MenuItem(MenuHideNames, false, 1)]
+        [MenuItem(MenuOffHere, false, 1)]
+        private static void ToggleOffHere ()
+        {
+            OffForThisProject = !offHere;
+            Debug.Log("[Now Editing] This project: " + (offHere ? "off" : "on"));
+        }
+
+        [MenuItem(MenuOffHere, true)]
+        private static bool ValidateOffHere ()
+        {
+            Menu.SetChecked(MenuOffHere, offHere);
+            return true;
+        }
+
+        [MenuItem(MenuHideNames, false, 2)]
         private static void ToggleHideNames ()
         {
-            hideNames = !hideNames;
-            EditorPrefs.SetBool(HideNamesKey, hideNames);
-            Refresh();
+            HideNames = !hideNames;
             Debug.Log("[Now Editing] Project and scene names of this project: " + (hideNames ? "hidden" : "shown"));
         }
 
@@ -432,7 +587,7 @@ namespace NowEditing
         [MenuItem(MenuLanguageEnglish, false, 20)]
         private static void UseEnglish ()
         {
-            SetLanguage(LanguageEnglish);
+            Korean = false;
         }
 
         [MenuItem(MenuLanguageEnglish, true)]
@@ -445,7 +600,7 @@ namespace NowEditing
         [MenuItem(MenuLanguageKorean, false, 21)]
         private static void UseKorean ()
         {
-            SetLanguage(LanguageKorean);
+            Korean = true;
         }
 
         [MenuItem(MenuLanguageKorean, true)]
@@ -455,18 +610,10 @@ namespace NowEditing
             return true;
         }
 
-        private static void SetLanguage (string code)
-        {
-            language = code;
-            EditorPrefs.SetString(PrefLanguage, code);
-            Refresh();
-        }
-
         [MenuItem(MenuLog, false, 40)]
         private static void ToggleLog ()
         {
-            logToConsole = !logToConsole;
-            EditorPrefs.SetBool(PrefLog, logToConsole);
+            LogToConsole = !logToConsole;
             Debug.Log("[Now Editing] Console logging: " + (logToConsole ? "on" : "off"));
         }
 
@@ -480,9 +627,7 @@ namespace NowEditing
         [MenuItem(MenuReconnect, false, 41)]
         private static void Reconnect ()
         {
-            Stop();
-            idMissing = false;
-            Refresh();
+            ReconnectNow();
             Debug.Log("[Now Editing] " + Describe());
         }
 
@@ -492,10 +637,17 @@ namespace NowEditing
             Debug.Log("[Now Editing] " + Describe());
         }
 
+        [MenuItem(MenuSettings, false, 60)]
+        private static void OpenSettings ()
+        {
+            SettingsService.OpenUserPreferences(SettingsPage.Path);
+        }
+
         /// <summary>The current state in one line (for the "Show Status" menu and diagnostics).</summary>
         public static string Describe ()
         {
             if (!enabled) return "Off. Turn it on with " + MenuEnabled.Replace("/", " > ") + ".";
+            if (offHere) return "Off for this project (" + MenuOffHere.Replace("/", " > ") + ").";
             if (YieldsToGame()) return "Waiting while the game publishes its own activity in play mode.";
             if (ipc == null) return idMissing ? "Idle: no Application ID found." : "Not started yet.";
             return (ipc.Connected ? "Connected" : "Not connected to the Discord client (retried every 20 seconds while it is not running)") +
